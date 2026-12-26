@@ -2543,6 +2543,7 @@ final class VellumController: NSObject, AVCaptureFileOutputRecordingDelegate {
     // Screen + Microphone Recording
     private var captureSession: AVCaptureSession?
     private var movieFileOutput: AVCaptureMovieFileOutput?
+    private var pendingRecordingFinalURL: URL?
     private var recordedSeconds: Int = 0
     private var isRecordingScreen: Bool = false
     private var isStoppingRecording: Bool = false
@@ -4943,12 +4944,16 @@ final class VellumController: NSObject, AVCaptureFileOutputRecordingDelegate {
         }
         session.addOutput(output)
 
+        try? FileManager.default.createDirectory(at: outputDir, withIntermediateDirectories: true)
         let ts = timestampString()
-        let outURL = outputDir.appendingPathComponent("screen-\(ts).mov")
-        try? FileManager.default.removeItem(at: outURL)
+        let finalURL = outputDir.appendingPathComponent("screen-\(ts).mov")
+        let stagingURL = outputDir.appendingPathComponent(".recording-screen-\(ts).mov")
+        try? FileManager.default.removeItem(at: stagingURL)
+        try? FileManager.default.removeItem(at: finalURL)
+        pendingRecordingFinalURL = finalURL
 
         session.startRunning()
-        output.startRecording(to: outURL, recordingDelegate: self)
+        output.startRecording(to: stagingURL, recordingDelegate: self)
 
         captureSession = session
         movieFileOutput = output
@@ -4992,12 +4997,32 @@ final class VellumController: NSObject, AVCaptureFileOutputRecordingDelegate {
             self.recordedSeconds = 0
             self.updateScreenRecordButtonAppearance()
 
-            let fileExists = FileManager.default.fileExists(atPath: outputFileURL.path)
-            let fileSize = (try? FileManager.default.attributesOfItem(atPath: outputFileURL.path)[.size] as? NSNumber)?.intValue ?? 0
+            let finalURL = self.pendingRecordingFinalURL
+            self.pendingRecordingFinalURL = nil
 
-            if fileExists && fileSize > 0 {
-                self.copyAttachmentToClipboard("[录屏: \(outputFileURL.path)]", toast: "录屏路径已复制到剪贴板")
+            let fm = FileManager.default
+            let fileExists = fm.fileExists(atPath: outputFileURL.path)
+            let fileSize = (try? fm.attributesOfItem(atPath: outputFileURL.path)[.size] as? NSNumber)?.int64Value ?? 0
+            let recordingSucceeded: Bool = {
+                guard fileExists && fileSize > 0 else { return false }
+                guard let nsErr = error as NSError? else { return true }
+                return (nsErr.userInfo[AVErrorRecordingSuccessfullyFinishedKey] as? Bool) == true
+            }()
+
+            if recordingSucceeded {
+                var publishedURL = outputFileURL
+                if let destURL = finalURL, destURL != outputFileURL {
+                    try? fm.removeItem(at: destURL)
+                    do {
+                        try fm.moveItem(at: outputFileURL, to: destURL)
+                        publishedURL = destURL
+                    } catch {
+                        // Keep outputFileURL if atomic rename fails
+                    }
+                }
+                self.copyAttachmentToClipboard("[录屏: \(publishedURL.path)]", toast: "录屏路径已复制到剪贴板")
             } else {
+                try? fm.removeItem(at: outputFileURL)
                 self.showToast("录屏未生成有效文件，请检查屏幕录制权限")
             }
         }
@@ -5111,6 +5136,13 @@ final class VellumController: NSObject, AVCaptureFileOutputRecordingDelegate {
                     self?.showToast("截屏和录屏文件夹已经是空的", duration: 1.8)
                 }
                 return
+            }
+
+            // Remove any leftover hidden staging files from interrupted recordings
+            if let allEntries = try? fm.contentsOfDirectory(at: targetDir, includingPropertiesForKeys: nil, options: []) {
+                for entry in allEntries where entry.lastPathComponent.hasPrefix(".recording-screen-") {
+                    try? fm.removeItem(at: entry)
+                }
             }
 
             let items: [URL]
