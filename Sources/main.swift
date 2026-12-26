@@ -2516,6 +2516,8 @@ final class VellumController: NSObject, AVCaptureFileOutputRecordingDelegate {
     private var whiteboardButton: WhiteboardIconButton!
     private var screenRecordButton: PillButton!
     private var screenshotButton: PillButton!
+    private var clearOutputDirButton: PillButton!
+    private var isClearingOutputDir: Bool = false
 
     private var isWhiteboardActive: Bool = false
     private var currentMode: BoardMode = .annotate
@@ -3466,7 +3468,26 @@ final class VellumController: NSObject, AVCaptureFileOutputRecordingDelegate {
         }
         screenshotButton.usesDynamicGlassInk = true
         stackView.addArrangedSubview(screenshotButton)
-        addGroupDivider(after: screenshotButton)
+        stackView.setCustomSpacing(2, after: screenshotButton)
+
+        clearOutputDirButton = PillButton(
+            title: "",
+            symbolName: "folder.badge.minus",
+            symbolPointSize: 13.0,
+            symbolWeight: .medium,
+            horizontalPadding: 0,
+            height: 30,
+            minWidth: 30,
+            cornerRadius: 15,
+            bgColor: .clear,
+            textColor: .labelColor
+        ) { [weak self] in
+            self?.clearOutputDirectory()
+        }
+        clearOutputDirButton.usesDynamicGlassInk = true
+        clearOutputDirButton.symbolOpticalOffset = NSPoint(x: 0.4, y: 0.0)
+        stackView.addArrangedSubview(clearOutputDirButton)
+        addGroupDivider(after: clearOutputDirButton)
 
         // 6. Far-right Window Control Group: Collapse + Drag Handle
         let collapseBtn = PillButton(
@@ -3729,6 +3750,8 @@ final class VellumController: NSObject, AVCaptureFileOutputRecordingDelegate {
         clearItem.target = self
         let manageMediaItem = NSMenuItem(title: "管理截屏和录屏", action: #selector(menuOpenOutputFolder), keyEquivalent: "")
         manageMediaItem.target = self
+        let clearMediaItem = NSMenuItem(title: "清空截屏和录屏文件夹", action: #selector(menuClearOutputFolder), keyEquivalent: "")
+        clearMediaItem.target = self
         let quitItem = NSMenuItem(title: "退出 Vellum", action: #selector(menuQuitApp), keyEquivalent: "")
         quitItem.target = self
 
@@ -3738,6 +3761,7 @@ final class VellumController: NSObject, AVCaptureFileOutputRecordingDelegate {
         menu.addItem(clearItem)
         menu.addItem(.separator())
         menu.addItem(manageMediaItem)
+        menu.addItem(clearMediaItem)
         menu.addItem(.separator())
         menu.addItem(quitItem)
         sharedContextMenu = menu
@@ -3844,6 +3868,10 @@ final class VellumController: NSObject, AVCaptureFileOutputRecordingDelegate {
         } else {
             NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first?.activate()
         }
+    }
+
+    @objc private func menuClearOutputFolder() {
+        clearOutputDirectory()
     }
 
     @objc private func menuQuitApp() {
@@ -4360,6 +4388,7 @@ final class VellumController: NSObject, AVCaptureFileOutputRecordingDelegate {
         updateToolSelectionPill(animated: animated && !isCollapsed && !isMorphing)
         updateScreenRecordButtonAppearance()
         screenshotButton?.needsDisplay = true
+        clearOutputDirButton?.needsDisplay = true
     }
 
     // MARK: - Single-Panel Liquid Glass 4-Bubble Quick-Switch Menu (VSync + Spring Hover!)
@@ -5020,6 +5049,125 @@ final class VellumController: NSObject, AVCaptureFileOutputRecordingDelegate {
 
             let toast = hasAccess ? "截图路径已复制到剪贴板" : "截图路径已复制到剪贴板（开录屏权限可连底图截）"
             self.copyAttachmentToClipboard("[白板附图: \(pngURL.path)]", toast: toast)
+        }
+    }
+
+    // MARK: - Clear Output Directory (Safe Move to Trash)
+
+    private func isSafeToClearDirectory(_ dirURL: URL) -> Bool {
+        let stdPath = dirURL.standardizedFileURL.path
+        let homePath = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL.path
+        let forbidden: Set<String> = [
+            "/",
+            "/Users",
+            homePath,
+            (homePath as NSString).appendingPathComponent("Desktop"),
+            (homePath as NSString).appendingPathComponent("Documents"),
+            (homePath as NSString).appendingPathComponent("Downloads"),
+            (homePath as NSString).appendingPathComponent("Pictures"),
+            (homePath as NSString).appendingPathComponent("Movies")
+        ]
+        return !stdPath.isEmpty && !forbidden.contains(stdPath)
+    }
+
+    private static func itemByteSize(at url: URL) -> Int64 {
+        let fm = FileManager.default
+        let keys: Set<URLResourceKey> = [.isDirectoryKey, .fileSizeKey, .totalFileSizeKey]
+        guard let values = try? url.resourceValues(forKeys: keys) else { return 0 }
+        if values.isDirectory != true {
+            return Int64(values.totalFileSize ?? values.fileSize ?? 0)
+        }
+        var total: Int64 = 0
+        if let enumerator = fm.enumerator(at: url, includingPropertiesForKeys: [.isDirectoryKey, .fileSizeKey, .totalFileSizeKey]) {
+            for case let childURL as URL in enumerator {
+                if let childVals = try? childURL.resourceValues(forKeys: keys), childVals.isDirectory != true {
+                    total += Int64(childVals.totalFileSize ?? childVals.fileSize ?? 0)
+                }
+            }
+        }
+        return total
+    }
+
+    private func clearOutputDirectory() {
+        if isRecordingScreen || isStoppingRecording {
+            showToast("正在录屏，请先停止后再清空", duration: 2.0)
+            return
+        }
+        guard !isClearingOutputDir else { return }
+
+        let targetDir = outputDir.standardizedFileURL
+        guard isSafeToClearDirectory(targetDir) else {
+            showToast("目标目录受保护，已取消清空", duration: 2.2)
+            return
+        }
+
+        isClearingOutputDir = true
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let fm = FileManager.default
+            if !fm.fileExists(atPath: targetDir.path) {
+                try? fm.createDirectory(at: targetDir, withIntermediateDirectories: true)
+                DispatchQueue.main.async {
+                    self?.isClearingOutputDir = false
+                    self?.showToast("截屏和录屏文件夹已经是空的", duration: 1.8)
+                }
+                return
+            }
+
+            let items: [URL]
+            do {
+                items = try fm.contentsOfDirectory(
+                    at: targetDir,
+                    includingPropertiesForKeys: [.isDirectoryKey, .fileSizeKey, .totalFileSizeKey],
+                    options: [.skipsHiddenFiles]
+                )
+            } catch {
+                DispatchQueue.main.async {
+                    self?.isClearingOutputDir = false
+                    self?.showToast("无法读取截屏和录屏文件夹", duration: 2.2)
+                }
+                return
+            }
+
+            guard !items.isEmpty else {
+                DispatchQueue.main.async {
+                    self?.isClearingOutputDir = false
+                    self?.showToast("截屏和录屏文件夹已经是空的", duration: 1.8)
+                }
+                return
+            }
+
+            var trashedCount = 0
+            var failedCount = 0
+            var freedBytes: Int64 = 0
+
+            for itemURL in items {
+                let bytes = VellumController.itemByteSize(at: itemURL)
+                do {
+                    try fm.trashItem(at: itemURL, resultingItemURL: nil)
+                    trashedCount += 1
+                    freedBytes += bytes
+                } catch {
+                    failedCount += 1
+                }
+            }
+
+            let formattedSize = ByteCountFormatter.string(fromByteCount: freedBytes, countStyle: .file)
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.isClearingOutputDir = false
+                if trashedCount > 0 {
+                    NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+                    if failedCount > 0 {
+                        self.showToast("已移入废纸篓 \(trashedCount) 项（\(formattedSize)），\(failedCount) 项失败", duration: 2.8)
+                    } else if freedBytes > 0 {
+                        self.showToast("已移入废纸篓：\(trashedCount) 项（释放 \(formattedSize)）", duration: 2.6)
+                    } else {
+                        self.showToast("已移入废纸篓：\(trashedCount) 项", duration: 2.2)
+                    }
+                } else {
+                    self.showToast("清理失败，请检查文件夹权限", duration: 2.4)
+                }
+            }
         }
     }
 
