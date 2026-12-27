@@ -5,7 +5,8 @@ ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 APP_NAME="Vellum"
 BUILD_DIR="$ROOT_DIR/build"
 APP_BUNDLE="$BUILD_DIR/$APP_NAME.app"
-SIGN_ID="${SIGN_IDENTITY:--}"
+SIGN_ID="${SIGN_IDENTITY:-}"
+SIGN_EXPLICIT=0
 INSTALL_APP=0
 RESTART_APP=0
 
@@ -19,6 +20,7 @@ for arg in "$@"; do
             ;;
         --sign=*)
             SIGN_ID="${arg#--sign=}"
+            SIGN_EXPLICIT=1
             ;;
         -h|--help)
             cat << 'USAGE'
@@ -38,6 +40,15 @@ USAGE
     esac
 done
 
+if [ -z "$SIGN_ID" ] && [ "$SIGN_EXPLICIT" -eq 0 ]; then
+    AUTO_ID="$(security find-identity -p codesigning 2>/dev/null | sed -n 's/.*"\([^"]*LocalDev[^"]*\)".*/\1/p' | head -n 1 || true)"
+    if [ -n "$AUTO_ID" ]; then
+        SIGN_ID="$AUTO_ID"
+    else
+        SIGN_ID="-"
+    fi
+fi
+
 echo "🧹 清理旧构建产物..."
 rm -rf "$APP_BUNDLE"
 mkdir -p "$APP_BUNDLE/Contents/MacOS"
@@ -48,7 +59,7 @@ SDK_PATH="$(xcrun --show-sdk-path)"
 xcrun swiftc \
     -O \
     -sdk "$SDK_PATH" \
-    "$ROOT_DIR/Sources/main.swift" \
+    "$ROOT_DIR/Sources"/*.swift \
     -framework Cocoa \
     -framework AVFoundation \
     -framework CoreGraphics \

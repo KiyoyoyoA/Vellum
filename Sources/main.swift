@@ -1811,8 +1811,17 @@ final class PillButton: NSView {
     var contentOpticalOffset: NSPoint = .zero {
         didSet { needsDisplay = true }
     }
+    var highlightsOnHover: Bool = false {
+        didSet { needsDisplay = true }
+    }
     var onClick: (() -> Void)?
 
+    private var hoverTrackingArea: NSTrackingArea?
+    private var isHovered = false {
+        didSet {
+            if oldValue != isHovered { needsDisplay = true }
+        }
+    }
     private var isPressed = false {
         didSet {
             if oldValue != isPressed {
@@ -1858,6 +1867,28 @@ final class PillButton: NSView {
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let old = hoverTrackingArea { removeTrackingArea(old) }
+        guard highlightsOnHover else { hoverTrackingArea = nil; return }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        hoverTrackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        if highlightsOnHover { isHovered = true }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        if highlightsOnHover { isHovered = false }
+    }
+
     override var intrinsicContentSize: NSSize {
         var contentW: CGFloat = 0
         if let sym = symbolName {
@@ -1896,10 +1927,12 @@ final class PillButton: NSView {
 
         let effectiveBg: NSColor
         if isPressed && baseBg == .clear {
-            effectiveBg = isDark ? NSColor(white: 1.0, alpha: 0.12) : NSColor(white: 0.0, alpha: 0.08)
+            effectiveBg = isDark ? NSColor(white: 1.0, alpha: 0.16) : NSColor(white: 0.0, alpha: 0.10)
         } else if isPressed {
             let blendTarget: NSColor = isDark ? .white : .black
             effectiveBg = baseBg.blended(withFraction: 0.14, of: blendTarget) ?? baseBg
+        } else if highlightsOnHover && isHovered && baseBg == .clear {
+            effectiveBg = isDark ? NSColor(white: 1.0, alpha: 0.11) : NSColor(white: 0.0, alpha: 0.065)
         } else {
             effectiveBg = baseBg
         }
@@ -2382,6 +2415,7 @@ final class VellumController: NSObject, AVCaptureFileOutputRecordingDelegate {
         static let glassPalette = "vellum.glassPalette"
         static let glassOpacityLevel = "vellum.glassOpacityLevel"
         static let toolbarVertical = "vellum.toolbarVertical"
+        static let recordSystemAudio = "vellum.recordSystemAudio"
     }
 
     private static let sharedColorSpace = CGColorSpaceCreateDeviceRGB()
@@ -2424,6 +2458,8 @@ final class VellumController: NSObject, AVCaptureFileOutputRecordingDelegate {
     private var horizontalStackConstraints: [NSLayoutConstraint] = []
     private var verticalStackConstraints: [NSLayoutConstraint] = []
     private var orientationMenuItems: [NSMenuItem] = []
+    private var recordSystemAudioMenuItem: NSMenuItem?
+    private var recordSystemAudio: Bool = true
 
     // Sliding GPU liquid-glass selection capsule behind the 5 tool icons
     private let toolSelectionPillLayer = CALayer()
@@ -2540,9 +2576,19 @@ final class VellumController: NSObject, AVCaptureFileOutputRecordingDelegate {
         NSColor(hex: 0x10B981)  // 翡翠绿
     ]
 
-    // Screen + Microphone Recording
+    // Screen + Microphone + Optional System Audio Recording
     private var captureSession: AVCaptureSession?
     private var movieFileOutput: AVCaptureMovieFileOutput?
+    private var scRecordingEngine: AnyObject?
+    private var windowPickerSession: WindowPickerSession?
+    private var regionPickerSession: RegionPickerSession?
+    private var recordingBorderOverlay: RecordingBorderOverlay?
+    private var recordPickerPanel: NSPanel?
+    private var recordPickerGlassView: NSView?
+    private var recordPickerRimView: GlassRimView?
+    private var recordPickerGlobalClickMonitor: Any?
+    private var recordPickerLocalClickMonitor: Any?
+    private var recordPickerKeyMonitor: Any?
     private var pendingRecordingFinalURL: URL?
     private var recordedSeconds: Int = 0
     private var isRecordingScreen: Bool = false
@@ -2590,6 +2636,12 @@ final class VellumController: NSObject, AVCaptureFileOutputRecordingDelegate {
         if let m = fingerPassThroughMonitor { NSEvent.removeMonitor(m) }
         if let m = quickMenuGlobalClickMonitor { NSEvent.removeMonitor(m) }
         if let m = quickMenuLocalClickMonitor { NSEvent.removeMonitor(m) }
+        if let m = recordPickerGlobalClickMonitor { NSEvent.removeMonitor(m) }
+        if let m = recordPickerLocalClickMonitor { NSEvent.removeMonitor(m) }
+        if let m = recordPickerKeyMonitor { NSEvent.removeMonitor(m) }
+        recordingBorderOverlay?.close()
+        windowPickerSession?.cancel()
+        regionPickerSession?.cancel()
         if let m = localChangeModeMonitor { NSEvent.removeMonitor(m) }
         if let m = globalChangeModeMonitor { NSEvent.removeMonitor(m) }
     }
@@ -2635,6 +2687,11 @@ final class VellumController: NSObject, AVCaptureFileOutputRecordingDelegate {
         }
         if ud.object(forKey: PrefKey.toolbarVertical) != nil {
             isVerticalToolbar = ud.bool(forKey: PrefKey.toolbarVertical)
+        }
+        if ud.object(forKey: PrefKey.recordSystemAudio) != nil {
+            recordSystemAudio = ud.bool(forKey: PrefKey.recordSystemAudio)
+        } else {
+            recordSystemAudio = true
         }
     }
 
@@ -2709,7 +2766,7 @@ final class VellumController: NSObject, AVCaptureFileOutputRecordingDelegate {
     }
 
     private func syncCanvasPanelLifecycle() {
-        let shouldShow = (currentMode != .passThrough) || !canvasView.strokes.isEmpty
+        let shouldShow = (currentMode != .passThrough) || !canvasView.strokes.isEmpty || isRecordingScreen
         canvasPanel.ignoresMouseEvents = (currentMode == .passThrough)
         if shouldShow {
             if !canvasPanel.isVisible {
@@ -3034,6 +3091,7 @@ final class VellumController: NSObject, AVCaptureFileOutputRecordingDelegate {
         let targetAppearance = NSAppearance(named: targetName)
         toolbarPanel?.appearance = targetAppearance
         quickMenuPanel?.appearance = targetAppearance
+        recordPickerPanel?.appearance = targetAppearance
         for slot in quickMenuSlots {
             if #available(macOS 26.0, *) {
                 if let glass = slot.rootView as? NSGlassEffectView {
@@ -3053,6 +3111,7 @@ final class VellumController: NSObject, AVCaptureFileOutputRecordingDelegate {
         updateToolSelectionPillColors(animated: hadPrevious)
         refreshAllSubviews(toolbarPanel?.contentView, skipRim: true)
         refreshAllSubviews(toolbarContentHolder, skipRim: true)
+        refreshAllSubviews(recordPickerPanel?.contentView, skipRim: true)
         ballView?.needsDisplay = true
     }
 
@@ -3250,6 +3309,11 @@ final class VellumController: NSObject, AVCaptureFileOutputRecordingDelegate {
                 glass.tintColor = tint
                 applySoftFloatingShadow(to: glass, isDark: isDark)
             }
+            if let glass = recordPickerGlassView as? NSGlassEffectView {
+                glass.style = style
+                glass.tintColor = tint
+                applySoftFloatingShadow(to: glass, isDark: isDark)
+            }
             for slot in quickMenuSlots {
                 if let glass = slot.rootView as? NSGlassEffectView {
                     glass.style = style
@@ -3261,6 +3325,9 @@ final class VellumController: NSObject, AVCaptureFileOutputRecordingDelegate {
             if let vfx = toolbarGlassAnyView as? NSVisualEffectView {
                 vfx.material = isDark ? .hudWindow : .popover
             }
+            if let vfx = recordPickerGlassView as? NSVisualEffectView {
+                vfx.material = isDark ? .hudWindow : .popover
+            }
             for slot in quickMenuSlots {
                 if let vfx = slot.rootView as? NSVisualEffectView {
                     vfx.material = isDark ? .hudWindow : .popover
@@ -3270,6 +3337,9 @@ final class VellumController: NSObject, AVCaptureFileOutputRecordingDelegate {
         toolbarRimView?.palette = glassPalette
         toolbarRimView?.opacityLevel = glassOpacityLevel
         toolbarRimView?.updateColors(isDarkOverride: isDark, animated: animated)
+        recordPickerRimView?.palette = glassPalette
+        recordPickerRimView?.opacityLevel = glassOpacityLevel
+        recordPickerRimView?.updateColors(isDarkOverride: isDark, animated: animated)
         for slot in quickMenuSlots {
             slot.rimView.palette = glassPalette
             slot.rimView.opacityLevel = glassOpacityLevel
@@ -3648,6 +3718,7 @@ final class VellumController: NSObject, AVCaptureFileOutputRecordingDelegate {
     // MARK: - Glass Transparency Popover (Pure Single-Slider, No Morandi Palette)
 
     private func toggleOpacityPopover() {
+        dismissRecordPicker(animated: false)
         if let pop = opacityPopover, pop.isShown {
             pop.performClose(nil)
             return
@@ -3749,6 +3820,10 @@ final class VellumController: NSObject, AVCaptureFileOutputRecordingDelegate {
         orientationMenuItems.append(orientItem)
         let clearItem = NSMenuItem(title: "清空屏幕笔迹", action: #selector(menuClearStrokes), keyEquivalent: "")
         clearItem.target = self
+        let sysAudioItem = NSMenuItem(title: "录屏收录系统声音", action: #selector(menuToggleRecordSystemAudio), keyEquivalent: "")
+        sysAudioItem.target = self
+        sysAudioItem.state = recordSystemAudio ? .on : .off
+        recordSystemAudioMenuItem = sysAudioItem
         let manageMediaItem = NSMenuItem(title: "管理截屏和录屏", action: #selector(menuOpenOutputFolder), keyEquivalent: "")
         manageMediaItem.target = self
         let clearMediaItem = NSMenuItem(title: "清空截屏和录屏文件夹", action: #selector(menuClearOutputFolder), keyEquivalent: "")
@@ -3761,12 +3836,24 @@ final class VellumController: NSObject, AVCaptureFileOutputRecordingDelegate {
         menu.addItem(orientItem)
         menu.addItem(clearItem)
         menu.addItem(.separator())
+        menu.addItem(sysAudioItem)
+        menu.addItem(.separator())
         menu.addItem(manageMediaItem)
         menu.addItem(clearMediaItem)
         menu.addItem(.separator())
         menu.addItem(quitItem)
         sharedContextMenu = menu
         return menu
+    }
+
+    @objc private func menuToggleRecordSystemAudio() {
+        recordSystemAudio.toggle()
+        UserDefaults.standard.set(recordSystemAudio, forKey: PrefKey.recordSystemAudio)
+        recordSystemAudioMenuItem?.state = recordSystemAudio ? .on : .off
+        showToast(
+            recordSystemAudio ? "已开启：录屏同时收录系统声音" : "已关闭：录屏仅录麦克风人声",
+            duration: 1.6
+        )
     }
 
     @objc private func menuToggleToolbarOrientation() {
@@ -3781,6 +3868,7 @@ final class VellumController: NSObject, AVCaptureFileOutputRecordingDelegate {
 
     private func applyToolbarOrientation(resizeIfExpanded: Bool) {
         opacityPopover?.performClose(nil)
+        dismissRecordPicker(animated: false)
         stackView.orientation = isVerticalToolbar ? .vertical : .horizontal
         stackView.alignment = isVerticalToolbar ? .centerX : .centerY
         for div in toolbarDividers {
@@ -3930,6 +4018,7 @@ final class VellumController: NSObject, AVCaptureFileOutputRecordingDelegate {
 
     private func startMorph(toCollapsed: Bool) {
         opacityPopover?.performClose(nil)
+        dismissRecordPicker(animated: false)
         dismissQuickToolMenu(animated: false)
         syncBallViewState()
 
@@ -4882,10 +4971,17 @@ final class VellumController: NSObject, AVCaptureFileOutputRecordingDelegate {
         }
     }
 
+    // MARK: - Recording 3-Choice Liquid Glass Picker (Full Screen / Window / Region)
+
     private func toggleScreenRecording() {
         if isRecordingScreen {
             guard !isStoppingRecording else { return }
             stopScreenRecording()
+            return
+        }
+
+        if recordPickerPanel != nil {
+            dismissRecordPicker(animated: true)
             return
         }
 
@@ -4895,22 +4991,338 @@ final class VellumController: NSObject, AVCaptureFileOutputRecordingDelegate {
             return
         }
 
-        let audioStatus = AVCaptureDevice.authorizationStatus(for: .audio)
-        switch audioStatus {
-        case .authorized:
-            startScreenRecording(includeMic: true)
-        case .notDetermined:
-            AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
-                DispatchQueue.main.async {
-                    self?.startScreenRecording(includeMic: granted)
-                }
-            }
-        default:
-            startScreenRecording(includeMic: false)
+        opacityPopover?.performClose(nil)
+        if #available(macOS 15.0, *) {
+            showRecordPicker()
+        } else {
+            // macOS 14 fallback: direct full-screen recording
+            requestMicAndStartRecording(target: .fullScreen(screen: activeScreen()))
         }
     }
 
-    private func startScreenRecording(includeMic: Bool) {
+    private func showRecordPicker() {
+        dismissRecordPicker(animated: false)
+
+        let btnW: CGFloat = 64
+        let btnH: CGFloat = 30
+        let itemGap: CGFloat = 2
+        let innerPadX: CGFloat = 6
+        let innerPadY: CGFloat = 5
+        let contentW = innerPadX * 2 + btnW * 3 + itemGap * 2
+        let contentH = btnH + innerPadY * 2
+        let inset = glassEdgeInset
+        let panelW = contentW + inset * 2
+        let panelH = contentH + inset * 2
+        let radius = contentH * 0.5
+
+        let anchorRectInToolbar = screenRecordButton.convert(screenRecordButton.bounds, to: nil)
+        let anchorScreen = toolbarPanel.convertToScreen(anchorRectInToolbar)
+        let toolbarFrame = toolbarPanel.frame
+        let visible = activeVisibleFrame(for: toolbarFrame)
+
+        let gap: CGFloat = 4.0
+        var originX: CGFloat
+        var originY: CGFloat
+
+        if isVerticalToolbar {
+            let rightX = toolbarFrame.maxX - inset + gap
+            let leftX = toolbarFrame.minX + inset - gap - panelW
+            originX = (rightX + panelW - inset <= visible.maxX - 4) ? rightX : leftX
+            originY = round(anchorScreen.midY - panelH * 0.5)
+        } else {
+            originX = round(anchorScreen.midX - panelW * 0.5)
+            let aboveY = toolbarFrame.maxY - inset + gap
+            let belowY = toolbarFrame.minY + inset - gap - panelH
+            originY = (aboveY + panelH - inset <= visible.maxY - 4) ? aboveY : belowY
+        }
+
+        originX = max(visible.minX + 6 - inset, min(visible.maxX - panelW + inset - 6, originX))
+        originY = max(visible.minY + 6 - inset, min(visible.maxY - panelH + inset - 6, originY))
+
+        let panelFrame = NSRect(x: round(originX), y: round(originY), width: panelW, height: panelH)
+        let panel = NSPanel(
+            contentRect: panelFrame,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        panel.isFloatingPanel = true
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = false
+        panel.hidesOnDeactivate = false
+        panel.level = NSWindow.Level(rawValue: NSWindow.Level.floating.rawValue + 5)
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        if let isDark = adaptedBackdropIsDark {
+            panel.appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
+        }
+
+        let wrapper = NSView(frame: NSRect(origin: .zero, size: panelFrame.size))
+        wrapper.wantsLayer = true
+        wrapper.layer?.masksToBounds = false
+
+        let glassRect = NSRect(x: inset, y: inset, width: contentW, height: contentH)
+        let (glassView, holder, rim) = makeGlassContainer(frame: glassRect, cornerRadius: radius)
+        wrapper.addSubview(glassView)
+
+        let makeOptionButton: (String, String, ScreenRecordMode) -> PillButton = { [weak self] title, symbol, mode in
+            let btn = PillButton(
+                title: title,
+                symbolName: symbol,
+                symbolPointSize: 12.0,
+                symbolWeight: .medium,
+                font: .systemFont(ofSize: 12.0, weight: .medium),
+                horizontalPadding: 8,
+                height: btnH,
+                minWidth: btnW,
+                cornerRadius: 15,
+                bgColor: .clear,
+                textColor: .labelColor
+            ) { [weak self] in
+                self?.handleRecordModeSelected(mode)
+            }
+            btn.usesDynamicGlassInk = true
+            btn.highlightsOnHover = true
+            return btn
+        }
+
+        let row = NSStackView(views: [
+            makeOptionButton("全屏", "rectangle.inset.filled", .fullScreen),
+            makeOptionButton("窗口", "macwindow", .window),
+            makeOptionButton("区域", "rectangle.dashed", .region)
+        ])
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = itemGap
+        row.translatesAutoresizingMaskIntoConstraints = false
+        holder.addSubview(row)
+
+        NSLayoutConstraint.activate([
+            row.centerXAnchor.constraint(equalTo: holder.centerXAnchor),
+            row.centerYAnchor.constraint(equalTo: holder.centerYAnchor)
+        ])
+
+        panel.contentView = wrapper
+        recordPickerPanel = panel
+        recordPickerGlassView = glassView
+        recordPickerRimView = rim
+
+        panel.alphaValue = 0
+        panel.orderFrontRegardless()
+
+        if let glassLayer = glassView.layer {
+            let pop = CASpringAnimation(keyPath: "transform")
+            pop.fromValue = makeCenteredScaleTransform(bounds: glassView.bounds, scale: 0.90)
+            pop.toValue = CATransform3DIdentity
+            pop.mass = 0.75
+            pop.stiffness = 420.0
+            pop.damping = 26.0
+            pop.duration = pop.settlingDuration
+            glassLayer.add(pop, forKey: "recordPickerPop")
+        }
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.14
+            panel.animator().alphaValue = 1.0
+        }
+
+        recordPickerLocalClickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+            guard let self = self, let picker = self.recordPickerPanel else { return event }
+            if event.window === picker { return event }
+            if event.window === self.toolbarPanel {
+                let ptInBtn = self.screenRecordButton.convert(event.locationInWindow, from: nil)
+                if self.screenRecordButton.bounds.contains(ptInBtn) {
+                    return event
+                }
+            }
+            self.dismissRecordPicker(animated: true)
+            return event
+        }
+        recordPickerGlobalClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+            DispatchQueue.main.async {
+                self?.dismissRecordPicker(animated: true)
+            }
+        }
+        recordPickerKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            if event.keyCode == 53 {
+                self?.dismissRecordPicker(animated: true)
+                return nil
+            }
+            return event
+        }
+    }
+
+    private func dismissRecordPicker(animated: Bool) {
+        if let m = recordPickerLocalClickMonitor { NSEvent.removeMonitor(m); recordPickerLocalClickMonitor = nil }
+        if let m = recordPickerGlobalClickMonitor { NSEvent.removeMonitor(m); recordPickerGlobalClickMonitor = nil }
+        if let m = recordPickerKeyMonitor { NSEvent.removeMonitor(m); recordPickerKeyMonitor = nil }
+
+        guard let panel = recordPickerPanel else { return }
+        recordPickerPanel = nil
+        recordPickerGlassView = nil
+        recordPickerRimView = nil
+
+        if animated {
+            NSAnimationContext.runAnimationGroup({ ctx in
+                ctx.duration = 0.11
+                panel.animator().alphaValue = 0.0
+            }, completionHandler: {
+                panel.orderOut(nil)
+                panel.close()
+            })
+        } else {
+            panel.orderOut(nil)
+            panel.close()
+        }
+    }
+
+    private func handleRecordModeSelected(_ mode: ScreenRecordMode) {
+        dismissRecordPicker(animated: false)
+        switch mode {
+        case .fullScreen:
+            requestMicAndStartRecording(target: .fullScreen(screen: activeScreen()))
+        case .window:
+            windowPickerSession?.cancel()
+            regionPickerSession?.cancel()
+            let wasVisible = toolbarPanel.isVisible
+            if wasVisible { toolbarPanel.orderOut(nil) }
+            let session = WindowPickerSession(
+                onSelect: { [weak self] target in
+                    guard let self = self else { return }
+                    self.windowPickerSession = nil
+                    if wasVisible { self.toolbarPanel.orderFrontRegardless() }
+                    self.requestMicAndStartRecording(target: target)
+                },
+                onCancel: { [weak self] in
+                    guard let self = self else { return }
+                    self.windowPickerSession = nil
+                    if wasVisible { self.toolbarPanel.orderFrontRegardless() }
+                }
+            )
+            windowPickerSession = session
+            session.begin()
+        case .region:
+            windowPickerSession?.cancel()
+            regionPickerSession?.cancel()
+            let wasVisible = toolbarPanel.isVisible
+            if wasVisible { toolbarPanel.orderOut(nil) }
+            let session = RegionPickerSession(
+                onSelect: { [weak self] target in
+                    guard let self = self else { return }
+                    self.regionPickerSession = nil
+                    if wasVisible { self.toolbarPanel.orderFrontRegardless() }
+                    self.requestMicAndStartRecording(target: target)
+                },
+                onCancel: { [weak self] in
+                    guard let self = self else { return }
+                    self.regionPickerSession = nil
+                    if wasVisible { self.toolbarPanel.orderFrontRegardless() }
+                }
+            )
+            regionPickerSession = session
+            session.begin()
+        }
+    }
+
+    private func requestMicAndStartRecording(target: ScreenRecordTarget) {
+        let audioStatus = AVCaptureDevice.authorizationStatus(for: .audio)
+        switch audioStatus {
+        case .authorized:
+            startRecording(target: target, includeMic: true)
+        case .notDetermined:
+            AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
+                DispatchQueue.main.async {
+                    self?.startRecording(target: target, includeMic: granted)
+                }
+            }
+        default:
+            startRecording(target: target, includeMic: false)
+        }
+    }
+
+    private func startRecording(target: ScreenRecordTarget, includeMic: Bool) {
+        if #available(macOS 15.0, *) {
+            startScreenCaptureKitRecording(target: target, includeMic: includeMic)
+        } else {
+            startLegacyAVCaptureRecording(includeMic: includeMic)
+        }
+    }
+
+    @available(macOS 15.0, *)
+    private func startScreenCaptureKitRecording(target: ScreenRecordTarget, includeMic: Bool) {
+        // Align canvasPanel onto the target display and ensure it's on-screen so SCContentFilter includes live strokes
+        if let screen = target.targetScreen {
+            if canvasPanel.frame != screen.frame {
+                canvasPanel.setFrame(screen.frame, display: false)
+                canvasView.frame = NSRect(origin: .zero, size: screen.frame.size)
+            }
+        }
+        isRecordingScreen = true
+        isStoppingRecording = false
+        syncCanvasPanelLifecycle()
+        toolbarPanel.orderFrontRegardless()
+
+        recordingBorderOverlay?.close()
+        recordingBorderOverlay = nil
+        if case .region(let rectAppKit, _) = target {
+            let border = RecordingBorderOverlay(rectAppKit: rectAppKit)
+            border.show()
+            recordingBorderOverlay = border
+        }
+
+        let engine = ScreenRecordingEngine()
+        scRecordingEngine = engine
+
+        recordedSeconds = 0
+        updateScreenRecordButtonAppearance()
+
+        let ts = timestampString()
+        let includeSystem = recordSystemAudio
+
+        engine.startRecording(
+            target: target,
+            outputDir: outputDir,
+            timestamp: ts,
+            canvasWindowNumber: canvasPanel.windowNumber,
+            includeMic: includeMic,
+            includeSystemAudio: includeSystem,
+            onStarted: { [weak self] in
+                guard let self = self, self.isRecordingScreen else { return }
+                if !includeMic && !includeSystem {
+                    self.showToast("已开始录屏（无声）", duration: 2.0)
+                } else if !includeMic && includeSystem {
+                    self.showToast("已开始录屏（仅录系统声音）", duration: 2.0)
+                }
+                self.recordTimer?.invalidate()
+                self.recordTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+                    guard let self = self, self.isRecordingScreen else { return }
+                    self.recordedSeconds += 1
+                    self.updateScreenRecordButtonAppearance()
+                }
+            },
+            onFinished: { [weak self] result in
+                guard let self = self else { return }
+                self.recordTimer?.invalidate()
+                self.recordTimer = nil
+                self.scRecordingEngine = nil
+                self.recordingBorderOverlay?.close()
+                self.recordingBorderOverlay = nil
+                self.isRecordingScreen = false
+                self.isStoppingRecording = false
+                self.recordedSeconds = 0
+                self.syncCanvasPanelLifecycle()
+                self.updateScreenRecordButtonAppearance()
+
+                switch result {
+                case .success(let publishedURL):
+                    self.copyAttachmentToClipboard("[录屏: \(publishedURL.path)]", toast: "录屏路径已复制到剪贴板")
+                case .failure(let error):
+                    self.showToast(error.localizedDescription, duration: 2.4)
+                }
+            }
+        )
+    }
+
+    private func startLegacyAVCaptureRecording(includeMic: Bool) {
         let session = AVCaptureSession()
         session.sessionPreset = .high
 
@@ -4978,7 +5390,11 @@ final class VellumController: NSObject, AVCaptureFileOutputRecordingDelegate {
         isStoppingRecording = true
         recordTimer?.invalidate()
         recordTimer = nil
-        movieFileOutput?.stopRecording()
+        if #available(macOS 15.0, *), let engine = scRecordingEngine as? ScreenRecordingEngine {
+            engine.stopRecording()
+        } else {
+            movieFileOutput?.stopRecording()
+        }
     }
 
     func fileOutput(
