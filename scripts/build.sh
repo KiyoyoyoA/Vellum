@@ -68,6 +68,7 @@ xcrun swiftc \
     -o "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
 
 echo "📦 组装 App Bundle（Info.plist + AppIcon.icns）..."
+cp "$ROOT_DIR/LICENSE" "$APP_BUNDLE/Contents/Resources/LICENSE"
 cp "$ROOT_DIR/Resources/Info.plist" "$APP_BUNDLE/Contents/Info.plist"
 cp "$ROOT_DIR/Resources/AppIcon.icns" "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
 chmod +x "$APP_BUNDLE/Contents/MacOS/$APP_NAME"

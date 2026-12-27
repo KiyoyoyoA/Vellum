@@ -10,7 +10,7 @@
   <a href="https://github.com/KiyoyoyoA/Vellum/releases/download/v1.0.0/Vellum-1.0.0-universal.dmg"><b>↓ 下载 Vellum 1.0.0 · DMG</b></a>
   &nbsp; · &nbsp; <a href="#install">安装指南</a>
   &nbsp; · &nbsp; <a href="https://github.com/KiyoyoyoA/Vellum/releases/tag/v1.0.0">发行说明</a>
-  &nbsp; · &nbsp; <a href="LICENSE">MIT</a><br/>
+  &nbsp; · &nbsp; <a href="LICENSE">MIT + NO CLAUDE</a><br/>
   <sub>macOS 14+　·　Apple Silicon 与 Intel　·　原生 Swift　·　无第三方运行依赖</sub>
 </p>
 
@@ -141,7 +141,7 @@ Vellum/
 ├── scripts/
 │   └── build.sh           # 一键编译、打包、签名与安装脚本
 ├── docs/                  # 图标与实机运行截图
-├── LICENSE                # MIT License
+├── LICENSE                # MIT + NO CLAUDE (MITNC-1.0)
 └── README.md
 ```
 
@@ -149,4 +149,10 @@ Vellum/
 
 ## License
 
-Released under the [MIT License](LICENSE).
+当前主分支采用 [MIT + NO CLAUDE（MITNC-1.0）](LICENSE)。这是带特定主体限制的源码可见许可，不属于 OSI 定义的开源许可。
+
+除第 2 条列出的 Anthropic 及相关主体外，使用者可按条款使用、修改、分发和商用。独立用户为自己的目的使用工具不受一概禁止。再分发时须保留许可声明和第 2 条限制。具体以英文许可全文为准。
+
+[首发版 v1.0.0](https://github.com/KiyoyoyoA/Vellum/blob/v1.0.0/LICENSE) 仍按原 MIT 许可提供。
+
+The current branch uses [MIT + NO CLAUDE](LICENSE) (`LicenseRef-MITNC-1.0`). See Section 2 for exclusions and independent user rights. The v1.0.0 release remains under its original MIT license.
