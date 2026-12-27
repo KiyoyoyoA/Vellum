@@ -1,32 +1,35 @@
-<p align="center">
-  <img src="docs/icon.png" width="128" height="128" alt="Vellum App Icon" />
-</p>
-
-<h1 align="center">Vellum</h1>
+![Vellum · 在屏幕上，随手写画](docs/vellum.svg)
 
 <p align="center">
-  <strong>像覆在屏幕之上的透明硫酸纸——轻量、零依赖的 macOS 原生液态玻璃屏幕批注、点阵白板与录屏工具</strong><br/>
-  <em>A lightweight, zero-dependency native macOS screen annotation, dot-grid whiteboard, and recording overlay crafted with pure Swift &amp; Liquid Glass.</em>
+  <strong>给 Mac 覆上一张透明的硫酸纸。</strong><br/>
+  圈出网页上的一句话，摊开白板画个思路，或把一段讲解连同笔迹一起录下来。<br/>
+  <sub>Native screen annotation, dot-grid whiteboard and recording for macOS.</sub>
 </p>
 
 <p align="center">
-  <img alt="Platform" src="https://img.shields.io/badge/macOS-14.0%2B%20(Liquid%20Glass%20on%20macOS%2026%2B)-111111?style=flat-square" />
-  <img alt="Swift" src="https://img.shields.io/badge/Swift-Pure%20Native-F05138?style=flat-square" />
-  <img alt="Dependencies" src="https://img.shields.io/badge/Dependencies-Zero-10B981?style=flat-square" />
-  <img alt="License" src="https://img.shields.io/badge/License-MIT-2563EB?style=flat-square" />
+  <a href="https://github.com/KiyoyoyoA/Vellum/releases/download/v1.0.0/Vellum-1.0.0-universal.dmg"><b>↓ 下载 Vellum 1.0.0 · DMG</b></a>
+  &nbsp; · &nbsp; <a href="#install">安装指南</a>
+  &nbsp; · &nbsp; <a href="https://github.com/KiyoyoyoA/Vellum/releases/tag/v1.0.0">发行说明</a>
+  &nbsp; · &nbsp; <a href="LICENSE">MIT</a><br/>
+  <sub>macOS 14+　·　Apple Silicon 与 Intel　·　原生 Swift　·　无第三方运行依赖</sub>
 </p>
 
----
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/toolbar-dark.png">
+  <img src="docs/toolbar-light.png" alt="Vellum 工具栏，随明暗背景切换外观" width="100%">
+</picture>
 
-## 实机预览
+## 一支笔，从圈画到讲解
 
-**浅色白板模式（Light / Dot-Grid Whiteboard）**
+| 想做什么 | 试试这样用 |
+| --- | --- |
+| **给人指个位置** | 画一支箭头，切回小手。笔迹留在屏幕上，下面的按钮照样能点。 |
+| **画一张草图** | 展开点阵白板。画完停笔 0.42 秒，让略歪的线和圆自己变整齐。 |
+| **留下一段讲解** | 选窗口、区域或全屏，勾选需要的声音。看着顶部的红色波形，就知道有没有收到声音。 |
 
-![Vellum Light Toolbar](docs/toolbar-light.png)
+## 收起来，也能换笔
 
-**深色桌面自适应（Dark Backdrop · Native Liquid Glass）**
-
-![Vellum Dark Toolbar](docs/toolbar-dark.png)
+轻点小圆球展开工具栏，长按后滑向需要的笔，松手就能画。桌面空间紧张时，也可以把工具栏竖着放在屏幕一侧。
 
 | 长按小圆球 · 扇形四气泡快捷切笔 | 深色桌面悬浮小圆球 | 竖向贴边展开模式 |
 | :---: | :---: | :---: |
@@ -34,12 +37,36 @@
 
 ---
 
-## 核心特性
+<a id="install"></a>
+## 安装
+
+1. 从 [GitHub Releases](https://github.com/KiyoyoyoA/Vellum/releases/tag/v1.0.0) 下载 `Vellum-1.0.0-universal.dmg`。安装现成的应用无需 Xcode。
+2. 打开磁盘映像，沿着红色箭头把 **Vellum** 拖进 **应用程序** 文件夹。推出磁盘映像，从应用程序中启动。
+3. 按需授予屏幕录制和麦克风权限。只录系统声音时可以关闭麦克风。
+
+> [!IMPORTANT]
+> 首发版采用临时签名（ad hoc），未经 Apple Developer ID 签名和公证。macOS 可能拦截首次打开。请核实下载来源和校验值，再参阅 [Apple 的安全提示](https://support.apple.com/zh-cn/102445)。也可以从下方源码自行编译。
+
+<details>
+<summary>如何核对下载文件的 SHA-256？</summary>
+
+把同一版本的 DMG 和 `SHA256SUMS.txt` 放在下载文件夹，打开终端执行
+
+```bash
+cd ~/Downloads
+shasum -a 256 -c SHA256SUMS.txt
+```
+
+看到文件名后显示 `OK` 表示校验一致。校验失败请勿安装。
+
+</details>
+
+## 功能手册
 
 ### 1. 原生液态玻璃 × 背景明暗实时自适应
 - 在 macOS 26+ 上调用系统原生 `NSGlassEffectView`（旧版 macOS 14–15 自动回退 `NSVisualEffectView`），边缘带有纯 GPU 镜面高光描边。
-- **事件驱动背景亮度采样**：拖拽工具栏或切换窗口时自动识别底层画面明暗并平滑翻转图标墨色；静置时 **0% 空闲 CPU 占用**。
-- 工具栏左端 `◐` 提供单一「磨砂通透度」无极滑块；右键菜单或菜单栏可随时切换 **横向 / 竖向** 展开形态。
+- **事件驱动背景亮度采样**：拖拽工具栏或切换窗口时自动识别底层画面明暗并平滑翻转图标墨色；静置时减少不必要的采样。
+- 工具栏左端 `◐` 提供单一「磨砂通透度」无级滑块；右键菜单或菜单栏可随时切换 **横向 / 竖向** 展开形态。
 
 ### 2. 三态无感协同：穿透点按 / 屏幕圈画 / 无限点阵白板
 - **点按模式（手形图标）**：鼠标与触控事件 100% 穿透到底层应用，已画笔迹依然浮于屏上可见。
@@ -68,7 +95,7 @@
 
 ---
 
-## 快速开始
+## 从源码构建
 
 ### 环境要求
 - macOS 14.0（Sonoma）及以上，推荐 Apple Silicon（`arm64`）；macOS 26+ 可获得完整原生 Liquid Glass 材质。
@@ -88,7 +115,7 @@ cd Vellum
 ```
 
 > [!TIP]
-> 默认使用 `-`（ad-hoc 本地自签名）。如果你希望后续每次重新编译更新都不必重复授予屏幕录制/麦克风权限，可以在钥匙串中创建一个本地自签名代码签名证书，并通过环境变量或参数指定：
+> 构建脚本优先使用本机可用的 LocalDev 签名身份，否则使用临时签名。如果你希望后续每次重新编译更新都不必重复授予屏幕录制/麦克风权限，可以在钥匙串中创建一个本地自签名代码签名证书，并通过环境变量或参数指定：
 > ```bash
 > SIGN_IDENTITY="YourLocalCert" ./scripts/build.sh --install --restart
 > ```
