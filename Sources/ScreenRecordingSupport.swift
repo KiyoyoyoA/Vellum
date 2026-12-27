@@ -77,6 +77,8 @@ enum ScreenRecordingError: LocalizedError {
 final class ScreenRecordingEngine: NSObject, SCRecordingOutputDelegate, SCStreamDelegate {
     private static let windowBackdropColor = CGColor(srgbRed: 0.08, green: 0.08, blue: 0.09, alpha: 1.0)
 
+    let probe = AudioProbe()
+    let hud = AudioHUD()
     private var stream: SCStream?
     private var recordingOutput: SCRecordingOutput?
     private var stagingURL: URL?
@@ -229,6 +231,12 @@ final class ScreenRecordingEngine: NSObject, SCRecordingOutputDelegate, SCStream
 
                 let recOutput = SCRecordingOutput(configuration: recConfig, delegate: self)
                 let newStream = SCStream(filter: filter, configuration: config, delegate: self)
+                if includeMic {
+                    try newStream.addStreamOutput(self.probe, type: .microphone, sampleHandlerQueue: self.probe.queue)
+                }
+                if includeSystemAudio {
+                    try newStream.addStreamOutput(self.probe, type: .audio, sampleHandlerQueue: self.probe.queue)
+                }
                 try newStream.addRecordingOutput(recOutput)
 
                 await MainActor.run {

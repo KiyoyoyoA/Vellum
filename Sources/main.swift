@@ -376,7 +376,7 @@ private func isDarkEffectiveAppearance(_ view: NSView? = nil) -> Bool {
     return app.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
 }
 
-private func primaryGlassInk(_ view: NSView? = nil) -> NSColor {
+func primaryGlassInk(_ view: NSView? = nil) -> NSColor {
     isDarkEffectiveAppearance(view)
         ? NSColor(srgbRed: 0.94, green: 0.93, blue: 0.91, alpha: 0.96)
         : NSColor(hex: 0x1D1D1F)
@@ -2458,6 +2458,8 @@ final class VellumController: NSObject, AVCaptureFileOutputRecordingDelegate {
     private var horizontalStackConstraints: [NSLayoutConstraint] = []
     private var verticalStackConstraints: [NSLayoutConstraint] = []
     private var orientationMenuItems: [NSMenuItem] = []
+    private var recordMicMenuItem: NSMenuItem?
+    private var recordMic = UserDefaults.standard.object(forKey: "vellum.recordMic") as? Bool ?? true
     private var recordSystemAudioMenuItem: NSMenuItem?
     private var recordSystemAudio: Bool = true
 
@@ -3301,6 +3303,9 @@ final class VellumController: NSObject, AVCaptureFileOutputRecordingDelegate {
 
     private func applyGlassAppearance(animated: Bool = false) {
         let isDark = adaptedBackdropIsDark ?? isDarkEffectiveAppearance(toolbarPanel?.contentView)
+        if #available(macOS 15.0, *) {
+            (scRecordingEngine as? ScreenRecordingEngine)?.hud.refreshGlass()
+        }
         if #available(macOS 26.0, *) {
             let style = resolvedGlassStyle()
             let tint = resolvedGlassTint(isDark: isDark)
@@ -3820,6 +3825,10 @@ final class VellumController: NSObject, AVCaptureFileOutputRecordingDelegate {
         orientationMenuItems.append(orientItem)
         let clearItem = NSMenuItem(title: "清空屏幕笔迹", action: #selector(menuClearStrokes), keyEquivalent: "")
         clearItem.target = self
+        let micItem = NSMenuItem(title: "录屏收录麦克风", action: #selector(menuToggleMic), keyEquivalent: "")
+        micItem.target = self
+        micItem.state = recordMic ? .on : .off
+        recordMicMenuItem = micItem
         let sysAudioItem = NSMenuItem(title: "录屏收录系统声音", action: #selector(menuToggleRecordSystemAudio), keyEquivalent: "")
         sysAudioItem.target = self
         sysAudioItem.state = recordSystemAudio ? .on : .off
@@ -3836,7 +3845,8 @@ final class VellumController: NSObject, AVCaptureFileOutputRecordingDelegate {
         menu.addItem(orientItem)
         menu.addItem(clearItem)
         menu.addItem(.separator())
-        menu.addItem(sysAudioItem)
+        menu.addItem(micItem)
+        if #available(macOS 15.0, *) { menu.addItem(sysAudioItem) }
         menu.addItem(.separator())
         menu.addItem(manageMediaItem)
         menu.addItem(clearMediaItem)
@@ -3846,14 +3856,18 @@ final class VellumController: NSObject, AVCaptureFileOutputRecordingDelegate {
         return menu
     }
 
+    @objc private func menuToggleMic() {
+        recordMic.toggle()
+        UserDefaults.standard.set(recordMic, forKey: "vellum.recordMic")
+        recordMicMenuItem?.state = recordMic ? .on : .off
+        if isRecordingScreen { showToast("麦克风设置下次录屏生效") }
+    }
+
     @objc private func menuToggleRecordSystemAudio() {
         recordSystemAudio.toggle()
         UserDefaults.standard.set(recordSystemAudio, forKey: PrefKey.recordSystemAudio)
         recordSystemAudioMenuItem?.state = recordSystemAudio ? .on : .off
-        showToast(
-            recordSystemAudio ? "已开启：录屏同时收录系统声音" : "已关闭：录屏仅录麦克风人声",
-            duration: 1.6
-        )
+        if isRecordingScreen { showToast("系统声音设置下次录屏生效") }
     }
 
     @objc private func menuToggleToolbarOrientation() {
@@ -5009,11 +5023,11 @@ final class VellumController: NSObject, AVCaptureFileOutputRecordingDelegate {
         let innerPadX: CGFloat = 6
         let innerPadY: CGFloat = 5
         let contentW = innerPadX * 2 + btnW * 3 + itemGap * 2
-        let contentH = btnH + innerPadY * 2
+        let contentH = btnH + innerPadY * 2 + 30
         let inset = glassEdgeInset
         let panelW = contentW + inset * 2
         let panelH = contentH + inset * 2
-        let radius = contentH * 0.5
+        let radius: CGFloat = 18
 
         let anchorRectInToolbar = screenRecordButton.convert(screenRecordButton.bounds, to: nil)
         let anchorScreen = toolbarPanel.convertToScreen(anchorRectInToolbar)
@@ -5099,7 +5113,22 @@ final class VellumController: NSObject, AVCaptureFileOutputRecordingDelegate {
 
         NSLayoutConstraint.activate([
             row.centerXAnchor.constraint(equalTo: holder.centerXAnchor),
-            row.centerYAnchor.constraint(equalTo: holder.centerYAnchor)
+            row.topAnchor.constraint(equalTo: holder.topAnchor, constant: innerPadY)
+        ])
+
+        let mic = NSButton(checkboxWithTitle: "麦克风", target: self, action: #selector(menuToggleMic))
+        let system = NSButton(checkboxWithTitle: "系统声音", target: self, action: #selector(menuToggleRecordSystemAudio))
+        mic.state = recordMic ? .on : .off
+        system.state = recordSystemAudio ? .on : .off
+        mic.toolTip = AVCaptureDevice.default(for: .audio)?.localizedName
+        let audioRow = NSStackView(views: [mic, system])
+        audioRow.orientation = .horizontal
+        audioRow.spacing = 16
+        audioRow.translatesAutoresizingMaskIntoConstraints = false
+        holder.addSubview(audioRow)
+        NSLayoutConstraint.activate([
+            audioRow.centerXAnchor.constraint(equalTo: holder.centerXAnchor),
+            audioRow.bottomAnchor.constraint(equalTo: holder.bottomAnchor, constant: -9)
         ])
 
         panel.contentView = wrapper
@@ -5224,6 +5253,10 @@ final class VellumController: NSObject, AVCaptureFileOutputRecordingDelegate {
     }
 
     private func requestMicAndStartRecording(target: ScreenRecordTarget) {
+        guard recordMic else {
+            startRecording(target: target, includeMic: false)
+            return
+        }
         let audioStatus = AVCaptureDevice.authorizationStatus(for: .audio)
         switch audioStatus {
         case .authorized:
@@ -5231,11 +5264,12 @@ final class VellumController: NSObject, AVCaptureFileOutputRecordingDelegate {
         case .notDetermined:
             AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
                 DispatchQueue.main.async {
-                    self?.startRecording(target: target, includeMic: granted)
+                    if granted { self?.startRecording(target: target, includeMic: true) }
+                    else { self?.showToast("未开始录屏，请允许麦克风权限或取消勾选麦克风") }
                 }
             }
         default:
-            startRecording(target: target, includeMic: false)
+            showToast("未开始录屏，请允许麦克风权限或取消勾选麦克风")
         }
     }
 
@@ -5287,6 +5321,16 @@ final class VellumController: NSObject, AVCaptureFileOutputRecordingDelegate {
             includeSystemAudio: includeSystem,
             onStarted: { [weak self] in
                 guard let self = self, self.isRecordingScreen else { return }
+                if let active = self.scRecordingEngine as? ScreenRecordingEngine {
+                    active.hud.show(probe: active.probe, anchor: self.toolbarPanel, screen: target.targetScreen, mic: includeMic, system: includeSystem,
+                                    makeGlass: { [weak self] frame in
+                        guard let self else { return nil }
+                        let glass = self.makeGlassContainer(frame: frame, cornerRadius: frame.height / 2)
+                        return (glass.root, glass.holder)
+                    }) { [weak self] in
+                        self?.showToast("麦克风 10 秒无信号，请检查静音和输入设备", duration: 4)
+                    }
+                }
                 if !includeMic && !includeSystem {
                     self.showToast("已开始录屏（无声）", duration: 2.0)
                 } else if !includeMic && includeSystem {
@@ -5303,6 +5347,7 @@ final class VellumController: NSObject, AVCaptureFileOutputRecordingDelegate {
                 guard let self = self else { return }
                 self.recordTimer?.invalidate()
                 self.recordTimer = nil
+                (self.scRecordingEngine as? ScreenRecordingEngine)?.hud.stop()
                 self.scRecordingEngine = nil
                 self.recordingBorderOverlay?.close()
                 self.recordingBorderOverlay = nil
